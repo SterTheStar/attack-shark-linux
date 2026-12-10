@@ -2,6 +2,15 @@ use std::{fs, path::PathBuf};
 
 use attack_shark::{Config, DeviceModel, DeviceService, X11Device};
 use serde::Serialize;
+use tauri::{
+    AppHandle, Manager,
+    menu::{Menu, MenuItem, PredefinedMenuItem},
+    tray::TrayIconBuilder,
+};
+
+const TRAY_ID: &str = "attack-shark-tray";
+const TRAY_TOGGLE_ID: &str = "tray-toggle-window";
+const TRAY_QUIT_ID: &str = "tray-quit";
 
 #[derive(Serialize)]
 struct DeviceStatus {
@@ -155,7 +164,16 @@ fn battery_charge() -> Result<u8, String> {
 }
 
 #[tauri::command]
-fn device_status(model_override: Option<String>) -> Result<DeviceStatus, String> {
+fn device_status(app: AppHandle, model_override: Option<String>) -> Result<DeviceStatus, String> {
+    let status = read_device_status(model_override);
+    match &status {
+        Ok(status) => update_tray(&app, status.model, status.mode, status.battery_charge),
+        Err(_) => update_tray(&app, "unknown", "unknown", None),
+    }
+    status
+}
+
+fn read_device_status(model_override: Option<String>) -> Result<DeviceStatus, String> {
     let selected_model = selected_model(model_override.as_deref())?;
     let detected = match selected_model {
         Some(model) => DeviceService::detect_model(model).map_err(|error| error.to_string())?,
@@ -184,6 +202,61 @@ fn device_status(model_override: Option<String>) -> Result<DeviceStatus, String>
         active_dpi,
         udev_rule: udev_rule_status(model, detected.map(|detected| detected.connection)),
     })
+}
+
+fn tray_label(model: &str, mode: &str, battery: Option<u8>) -> String {
+    match (mode, battery) {
+        ("wired", _) => "Charging".to_string(),
+        ("wireless", Some(charge)) => format!("{charge}%"),
+        ("wireless", None) => "…".to_string(),
+        _ if model == "unknown" => String::new(),
+        _ => "…".to_string(),
+    }
+}
+
+fn update_tray(app: &AppHandle, model: &str, mode: &str, battery: Option<u8>) {
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return;
+    };
+    let label = tray_label(model, mode, battery);
+    if let Err(error) = tray.set_title(Some(&label)) {
+        eprintln!("tray title update failed: {error}");
+    }
+}
+
+fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
+    let toggle = MenuItem::with_id(app, TRAY_TOGGLE_ID, "Show / Hide window", true, None::<&str>)?;
+    let separator = PredefinedMenuItem::separator(app)?;
+    let quit = MenuItem::with_id(app, TRAY_QUIT_ID, "Quit", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&toggle, &separator, &quit])?;
+
+    TrayIconBuilder::with_id(TRAY_ID)
+        .icon(
+            app.default_window_icon()
+                .expect("bundled window icon")
+                .clone(),
+        )
+        .menu(&menu)
+        .show_menu_on_left_click(true)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            TRAY_TOGGLE_ID => toggle_main_window(app),
+            TRAY_QUIT_ID => app.exit(0),
+            _ => {}
+        })
+        .build(app)?;
+    Ok(())
+}
+
+fn toggle_main_window(app: &AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    if window.is_visible().unwrap_or(false) {
+        let _ = window.hide();
+    } else {
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
 }
 
 fn selected_model(model_override: Option<&str>) -> Result<Option<DeviceModel>, String> {
@@ -266,6 +339,30 @@ fn main() {
             battery_charge,
             device_status
         ])
+        .setup(|app| {
+            setup_tray(app)?;
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
         .run(tauri::generate_context!())
         .expect("error while running Attack Shark");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tray_label;
+
+    #[test]
+    fn formats_tray_label() {
+        assert_eq!(tray_label("x11", "wireless", Some(59)), "59%");
+        assert_eq!(tray_label("r1", "wireless", Some(80)), "80%");
+        assert_eq!(tray_label("r1", "wired", None), "Charging");
+        assert_eq!(tray_label("x11", "wireless", None), "…");
+        assert_eq!(tray_label("unknown", "unknown", None), "");
+    }
 }

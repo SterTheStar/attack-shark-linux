@@ -24,6 +24,7 @@ the documented receiver revisions to identify them: R1 is `11.05`, X11 is
 ## Capabilities
 
 - [X] Passively display wireless battery reports
+- [X] System tray icon with the battery level
 - [X] Set current polling rate
 - [ ] Remap keys
 - [X] Set DPI
@@ -36,6 +37,9 @@ the documented receiver revisions to identify them: R1 is `11.05`, X11 is
 
 Battery reports are asynchronous. The UI listens for them on the wireless HID
 interface and shows the last value received; it does not send a battery query.
+
+Closing the window keeps the application running in the system tray. The tray
+menu reopens the window or quits the application.
 
 ## Build requirements
 
